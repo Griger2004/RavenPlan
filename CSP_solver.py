@@ -12,6 +12,9 @@ def main():
     print(f"Program: {report['program']} ")
     print(f"Year: {report['year_standing']}")
     print(f"{len(report['completed_courses'])} courses passed, {len(report['in_progress_courses'])} in progress")
+    print("Remaining requirements:")
+    for r in report["remaining_requirements"]:
+        print(f"  req {r['id']}: {r['credits_remaining']} credits left")
     print(f"debugging report saved to {save_report(report)}")
     # solve(report)
 
