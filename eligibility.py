@@ -71,20 +71,101 @@ def find_program(student):
     raise ValueError(f"No program matches {student['program']}")
 
 
+### prerequisites ###
+
+def grade_ok(actual_grade, needed):
+    """helper that checks if student grade meets the minimum grade prereq"""
+    return needed is None or grade_rank(actual_grade) >= GRADES.index(needed)
+
+
+def prereq_met(prereq, passed, year):
+    """Returns (ok, reasons) where reasons explains what is missing"""
+    # prereq is None when there are no prerequisites for a course
+    if prereq is None:
+        return True, []
+    # prereq is a string as default. This is the case for non COMP courses, which prereqs were not parsed. We will treat them as unverified and assume met
+    if isinstance(prereq, str):
+        return True, [f"unverified: {prereq}"]
+    
+    if "course" in prereq:
+        c = structure_code(prereq["course"])
+        needed = prereq.get("min_grade")
+        if c not in passed:
+            return False, [f"{c} not completed"]
+        if not grade_ok(passed[c], needed):
+            return False, [f"grade too low in {c}"]
+        return True, []
+    
+    if "other" in prereq:
+        t = prereq["other"].lower()
+        if "fourth-year standing" in t:
+            return (year >= 4), ([] if year >= 4 else ["fourth-year standing required"])
+        if "grade 12" in t:
+            return True, []
+        return False, ["permission required"]  # usually special permission needed / CGPA / internship
+
+    # returns True if all of the sub prereqs are met, and collects all reasons for unmet sub prereqs
+    if "and" in prereq:
+        results = [prereq_met(req, passed, year) for req in prereq["and"]]
+        return all(ok for ok, _ in results), [r for _, rs in results for r in rs]
+
+    # returns True if any of the sub prereqs are met (keeping its "unverified" note, if any)
+    # returns False if none of the sub prereqs are met
+    if "or" in prereq:
+        results = [prereq_met(req, passed, year) for req in prereq["or"]]
+        if any(ok for ok, _ in results):
+            return True, next(rs for ok, rs in results if ok)
+        return False, ["prerequisites not met"]
+    
+    # Used for prerequisites like "Any two of COMP 2108, COMP 3004, COMP 3005, COMP 3008, (COMP 3105 or SYSC 4415), COMP 3106, COMP 3804"
+    # Returns True if at least n of the sub prereqs are met
+    if "n_of" in prereq:
+        met = sum(prereq_met(req, passed, year)[0] for req in prereq["items"])
+        if met >= prereq["n_of"]:
+            return True, []
+        return False, ["prerequisites not met"]
+    raise ValueError(f"Unknown prereq {prereq}")
+
+
+def codes_in(prereq):
+    """Finds every course code mentioned in a prereq"""
+    if isinstance(prereq, str):
+        return {f"{a} {b}" for a, b in CODE_FROM_TEXT.findall(prereq)}
+    if isinstance(prereq, list):
+        return set().union(*map(codes_in, prereq))
+    if isinstance(prereq, dict):
+        return set().union(*({structure_code(v)} if k == "course" else codes_in(v)
+                             for k, v in prereq.items() if k not in ("min_grade", "other")))
+    return set()
+
+
+def reverse_prereq_map(catalogue):
+    """returns {course: [taking this course unlocks these courses]}.
+    this is useful because we want to prioritize courses that unlock future courses"""
+    rev = {}
+    for code, c in catalogue.items():
+        if isinstance(c["prerequisites"], dict):
+            for p in codes_in(c["prerequisites"]):
+                rev.setdefault(p, []).append(code)
+    return rev
+
+
 ### eligibility report for CSP solver ###
 
-def build_eligibility_report(student, program):
+def build_eligibility_report(student, program, catalogue):
     return {
         "program": program["name"],
         "year_standing": year_standing(student),
         "completed_courses": passed_courses(student, include_in_progress=False),
         "in_progress_courses": {structure_code(r["code"]): r["grade"] for r in student["in_progress_courses"]},
+        "unlocks": reverse_prereq_map(catalogue),
     }
 
 
-def get_eligibility_report(student_file="student_profile.json"):
+def get_eligibility_report(student_file="student_profile.json", catalogue_file="fall2026.json"):
     student = load(student_file)
-    return build_eligibility_report(student, find_program(student))
+    catalogue = {structure_code(c["code"]): c for c in load(catalogue_file)["courses"]}
+    return build_eligibility_report(student, find_program(student), catalogue)
 
 
 def save_report(report, path=None):
