@@ -152,20 +152,26 @@ def reverse_prereq_map(catalogue):
 
 ### eligibility report for CSP solver ###
 
-def build_eligibility_report(student, program, catalogue):
+def build_eligibility_report(student, program, catalogue, next_catalogue):
     return {
         "program": program["name"],
         "year_standing": year_standing(student),
         "completed_courses": passed_courses(student, include_in_progress=False),
         "in_progress_courses": {structure_code(r["code"]): r["grade"] for r in student["in_progress_courses"]},
-        "unlocks": reverse_prereq_map(catalogue),
+        # both terms, so courses only offered next term still count; the CSP only schedules from `catalogue`
+        "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}),
     }
 
 
-def get_eligibility_report(student_file="student_profile.json", catalogue_file="fall2026.json"):
+def load_catalogue(name):
+    return {structure_code(c["code"]): c for c in load(name)["courses"]}
+
+
+def get_eligibility_report(student_file="student_profile.json", catalogue_file="fall2026.json",
+                           next_term_catalogue_file="winter2027.json"):
     student = load(student_file)
-    catalogue = {structure_code(c["code"]): c for c in load(catalogue_file)["courses"]}
-    return build_eligibility_report(student, find_program(student), catalogue)
+    return build_eligibility_report(student, find_program(student),
+                                    load_catalogue(catalogue_file), load_catalogue(next_term_catalogue_file))
 
 
 def save_report(report, path=None):
