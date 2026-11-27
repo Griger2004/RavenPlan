@@ -6,6 +6,9 @@ DATA = Path(__file__).parent / "data"
 CODE_FROM_TEXT = re.compile(r"\b([A-Z]{4}) ?(\d{4})\b")
 GRADES = ["F", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"]
 NOT_PASSED = {"F", "FND", "WDN", "ABS", "DEF", "NR", "UNS", "AUD"}
+# subjects that can't count as B.C.S. breadth electives (CS, math, engineering, etc.)
+NON_BREADTH = {"COMP", "CSEC", "DATA", "MATH", "STAT", "ECOR", "SYSC", "ELEC", "CIVE", "MECH", "AERO",
+               "ENVE", "BIOM", "ARCH", "ARCC", "ARCN", "ARCU", "IDES", "IRM", "ITEC", "NET", "OSS", "PLT"}
 
 ### helpers
 
@@ -15,6 +18,10 @@ def load(name):
 def structure_code(code):
     m = CODE_FROM_TEXT.search(code.upper().replace("-", " "))
     return f"{m[1]} {m[2]}" if m else code.strip().upper()
+
+def level(code):
+    """COMP 3106 -> 3000"""
+    return int(code.split()[1][0]) * 1000
 
 def grade_rank(grade):
     """ranks grades for when a prerequisite asks for a minimum grade. CR/SAT/CUR are treated as passing"""
@@ -150,14 +157,101 @@ def reverse_prereq_map(catalogue):
     return rev
 
 
+### requirements - what has the student done and what does the student still need to graduate? ###
+
+PROHIBITED_SUBJECTS = {"BIT", "IMD", "IRM", "MPAD", "NET", "OSS", "PLT", "ITEC"}
+def is_prohibited(code, categories):
+    """Return True if B.C.S. students get no credit for this course."""
+    prohibited_codes = set()
+    for entry in categories["B.C.S."]["Prohibited Courses"]["courses"]:
+        for c in [entry["course"], *entry.get("also", [])]:
+            prohibited_codes.add(structure_code(c))
+
+    on_list = code in prohibited_codes
+    level_zero = level(code) == 0
+    banned_subject = code.split()[0] in PROHIBITED_SUBJECTS
+    return on_list or level_zero or banned_subject
+
+
+def option_matches(option, code, categories):
+    """Return True if the course counts toward this requirement option."""
+    subject = code.split()[0]
+    if "all" in option:
+        return any(option_matches(o, code, categories) for o in option["all"])
+    if "course" in option:
+        return structure_code(option["course"]) == code
+    if "subject" in option:
+        lv, target = level(code), option["level"]
+        return subject == option["subject"] and (lv >= target if option["or_above"] else lv == target)
+    if "category" in option:
+        if is_prohibited(code, categories):
+            return False
+        cat = option["category"].lower()
+        if cat == "free electives":
+            return True
+        if cat == "breadth electives":
+            return subject not in NON_BREADTH
+        group = next((v for k, v in categories["B.C.S."].items() if k.lower() == cat), None)
+        return bool(group) and any(structure_code(x["course"]) == code for x in group["courses"])
+    return False
+
+
+def course_credits(code, catalogue, student_rows):
+    """calculates how many credits a course is worth"""
+    if code in catalogue:
+        return catalogue[code]["credits"]
+    # look it up in the student's transcript
+    return next((r["credits"] for r in student_rows if structure_code(r["code"]) == code), 0.5)
+
+
+def is_specific_course(req):
+    """returns True if the requirement lists specific courses"""
+    return all("course" in option for option in req["options"])
+
+
+def specificity(req):
+    if is_specific_course(req):
+        return 0
+    for option in req["options"]:
+        if "category" in option:
+            return 2
+    return 1
+
+
+def allocate(program, passed, catalogue, categories, student_rows):
+    """Returns remaining credits and which requirement each course filled"""
+    remaining = {}
+    for r in program["requirements"]:
+        remaining[r["id"]] = r["credits"]
+    used = {}
+    # most specific requiremnt first so a mandatory course isn't used up on a 4000-level or free elective slot
+    requirements_ordered = sorted(program["requirements"], key=specificity)
+    for code in sorted(passed):
+        for req in requirements_ordered:
+            if remaining[req["id"]] > 0 and any(option_matches(option, code, categories) for option in req["options"]):
+                remaining[req["id"]] = round(remaining[req["id"]] - course_credits(code, catalogue, student_rows), 2)
+                used[code] = req["id"]
+                break
+    # build new dict where for each requirement, if remaining credits is negative, set it to 0
+    remaining_credits = {req_id: max(credits, 0) for req_id, credits in remaining.items()}
+    return remaining_credits, used
+
+
 ### eligibility report for CSP solver ###
 
-def build_eligibility_report(student, program, catalogue, next_catalogue):
+def build_eligibility_report(student, program, catalogue, next_catalogue, categories):
+    # planning next term, so in-progress courses are assumed passed when counting requirements
+    with_in_progress = passed_courses(student)
+    rows = student["completed_courses"] + student["in_progress_courses"]
+    remaining, allocation = allocate(program, with_in_progress, catalogue, categories, rows)
     return {
         "program": program["name"],
         "year_standing": year_standing(student),
         "completed_courses": passed_courses(student, include_in_progress=False),
         "in_progress_courses": {structure_code(r["code"]): r["grade"] for r in student["in_progress_courses"]},
+        "allocation": allocation,  # passed course -> requirement id it filled
+        "remaining_requirements": [{"id": r["id"], "text": r["text"], "credits_remaining": remaining[r["id"]]}
+                                   for r in program["requirements"] if remaining[r["id"]] > 0],
         # both terms, so courses only offered next term still count; the CSP only schedules from `catalogue`
         "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}),
     }
@@ -171,7 +265,8 @@ def get_eligibility_report(student_file="student_profile.json", catalogue_file="
                            next_term_catalogue_file="winter2027.json"):
     student = load(student_file)
     return build_eligibility_report(student, find_program(student),
-                                    load_catalogue(catalogue_file), load_catalogue(next_term_catalogue_file))
+                                    load_catalogue(catalogue_file), load_catalogue(next_term_catalogue_file),
+                                    load("programs/categories.json"))
 
 
 def save_report(report, path=None):
