@@ -160,10 +160,10 @@ def reverse_prereq_map(catalogue):
 ### requirements - what has the student done and what does the student still need to graduate? ###
 
 PROHIBITED_SUBJECTS = {"BIT", "IMD", "IRM", "MPAD", "NET", "OSS", "PLT", "ITEC"}
-def is_prohibited(code, categories):
+def is_prohibited(code, course_categories):
     """Return True if B.C.S. students get no credit for this course."""
     prohibited_codes = set()
-    for entry in categories["B.C.S."]["Prohibited Courses"]["courses"]:
+    for entry in course_categories["B.C.S."]["Prohibited Courses"]["courses"]:
         for c in [entry["course"], *entry.get("also", [])]:
             prohibited_codes.add(structure_code(c))
 
@@ -173,25 +173,25 @@ def is_prohibited(code, categories):
     return on_list or level_zero or banned_subject
 
 
-def option_matches(option, code, categories):
+def option_matches(option, code, course_categories):
     """Return True if the course counts toward this requirement option."""
     subject = code.split()[0]
     if "all" in option:
-        return any(option_matches(o, code, categories) for o in option["all"])
+        return any(option_matches(o, code, course_categories) for o in option["all"])
     if "course" in option:
         return structure_code(option["course"]) == code
     if "subject" in option:
         lv, target = level(code), option["level"]
         return subject == option["subject"] and (lv >= target if option["or_above"] else lv == target)
     if "category" in option:
-        if is_prohibited(code, categories):
+        if is_prohibited(code, course_categories):
             return False
         cat = option["category"].lower()
         if cat == "free electives":
             return True
         if cat == "breadth electives":
             return subject not in NON_BREADTH
-        group = next((v for k, v in categories["B.C.S."].items() if k.lower() == cat), None)
+        group = next((v for k, v in course_categories["B.C.S."].items() if k.lower() == cat), None)
         return bool(group) and any(structure_code(x["course"]) == code for x in group["courses"])
     return False
 
@@ -218,7 +218,7 @@ def specificity(req):
     return 1
 
 
-def allocate(program, passed, catalogue, categories, student_rows):
+def allocate(program, passed, catalogue, course_categories, student_rows):
     """Returns remaining credits and which requirement each course filled"""
     remaining = {}
     for r in program["requirements"]:
@@ -228,7 +228,7 @@ def allocate(program, passed, catalogue, categories, student_rows):
     requirements_ordered = sorted(program["requirements"], key=specificity)
     for code in sorted(passed):
         for req in requirements_ordered:
-            if remaining[req["id"]] > 0 and any(option_matches(option, code, categories) for option in req["options"]):
+            if remaining[req["id"]] > 0 and any(option_matches(option, code, course_categories) for option in req["options"]):
                 remaining[req["id"]] = round(remaining[req["id"]] - course_credits(code, catalogue, student_rows), 2)
                 used[code] = req["id"]
                 break
@@ -236,22 +236,95 @@ def allocate(program, passed, catalogue, categories, student_rows):
     remaining_credits = {req_id: max(credits, 0) for req_id, credits in remaining.items()}
     return remaining_credits, used
 
+### eligibility report - what courses can the student take next term? ###
 
-### eligibility report for CSP solver ###
+def find_eligible_courses(catalogue, completed, with_in_progress, year):
+    status = {"eligible": [], "conditional": [], "unverified": [], "ineligible": {}}
+    for code, course in catalogue.items():
+        if level(code) >= 5000 or code in with_in_progress:
+            continue  # this is grad course, or already taken
+        prereq = course["prerequisites"]
+        ok, reasons = prereq_met(prereq, with_in_progress, year)
+        precluded = codes_in(course["precludes"] or "") & with_in_progress.keys()
+        if precluded:
+            status["ineligible"][code] = [f"precluded by {', '.join(sorted(precluded))}"]
+        elif not ok:
+            status["ineligible"][code] = reasons
+        elif isinstance(prereq, str):
+            status["unverified"].append(code)
+        elif not prereq_met(prereq, completed, year)[0]:
+            status["conditional"].append(code)
+        else:
+            status["eligible"].append(code)
+    return status
 
-def build_eligibility_report(student, program, catalogue, next_catalogue, categories):
-    # planning next term, so in-progress courses are assumed passed when counting requirements
+
+def courses_for_requirements(program, remaining, candidates, course_categories):
+    """Find eligible courses for each unfinished program requirement.
+    These courses are the domains that the CSP solver uses to fill each requirement (variable).
+    Specific required courses are excluded from other requirements."""
+    open_requirements = []
+    for req in program["requirements"]:
+        if remaining[req["id"]] > 0:
+            open_requirements.append(req)
+
+    required_courses = set()
+
+    # if a requirement lists specific courses, they are "required" and can't be used to fill other requirements
+    for req in open_requirements:
+        if is_specific_course(req):
+            for option in req["options"]:
+                # add the specific course to the set of required courses
+                required_courses.add(structure_code(option["course"]))
+
+    result = []
+
+    for req in open_requirements:
+        allowed = candidates
+        if not is_specific_course(req):
+            # exclude required courses from the list of allowed candidates (already used to fill other requirements)
+            allowed = [c for c in candidates if c not in required_courses]
+
+        matches = []
+        for course in allowed:
+            for option in req["options"]:
+                if option_matches(option, course, course_categories):
+                    matches.append(course)
+                    break
+
+        result.append({
+            "id": req["id"],
+            "text": req["text"],
+            "credits_remaining": remaining[req["id"]],
+            "candidates": sorted(matches)
+        })
+
+    return result
+
+### build the eligibility report for CSP ###
+
+def build_eligibility_report(student, program, catalogue, next_catalogue, course_categories):
+    completed = passed_courses(student, include_in_progress=False)
+    # planning next term, so in-progress courses are assumed passed
     with_in_progress = passed_courses(student)
+    year = year_standing(student)
     rows = student["completed_courses"] + student["in_progress_courses"]
-    remaining, allocation = allocate(program, with_in_progress, catalogue, categories, rows)
+
+    remaining, allocation = allocate(program, with_in_progress, catalogue, course_categories, rows)
+    status = find_eligible_courses(catalogue, completed, with_in_progress, year)
+    candidates = status["eligible"] + status["conditional"] + status["unverified"]
+    requirements = courses_for_requirements(program, remaining, candidates, course_categories)
+    needed = sorted({c for req in requirements for c in req["candidates"]})
+
     return {
         "program": program["name"],
-        "year_standing": year_standing(student),
-        "completed_courses": passed_courses(student, include_in_progress=False),
+        "year_standing": year,
+        "completed_courses": completed,
         "in_progress_courses": {structure_code(r["code"]): r["grade"] for r in student["in_progress_courses"]},
         "allocation": allocation,  # passed course -> requirement id it filled
-        "remaining_requirements": [{"id": r["id"], "text": r["text"], "credits_remaining": remaining[r["id"]]}
-                                   for r in program["requirements"] if remaining[r["id"]] > 0],
+        "remaining_requirements": requirements,
+        **status,  # eligible, conditional, unverified, ineligible
+        "sections": {c: catalogue[c]["sections"] for c in needed},  # meeting times the CSP schedules
         # both terms, so courses only offered next term still count; the CSP only schedules from `catalogue`
         "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}),
     }
