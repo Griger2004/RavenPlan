@@ -1,5 +1,18 @@
 from eligibility import get_eligibility_report, save_report
 
+# Checks whether two meetings conflict
+# Each meeting is a tuple, that looks like (day, start_time, end_time) --> ("Mon", 09:00, 10:30)
+def overlaps(first, second):
+    first_day, first_start, first_end = first
+    second_day, second_start, second_end = second
+    # Returns true when all three conditions are met
+    # Meetings are same day, first meeting starts before second meeting ends
+    # Second meeting starts before first meeting ends
+    return (
+        first_day == second_day
+        and first_start < second_end
+        and second_start < first_end
+    )
 
 def solve(report):
     """CSP section scheduling would go here
