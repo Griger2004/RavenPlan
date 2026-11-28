@@ -33,11 +33,14 @@ def credit_earned(row):
 
 ### Analyze student transcript
 
-def passed_courses(student, include_in_progress=True):
-    """collect best grades for each course code from completed courses + in-progress courses"""
-    rows = student["completed_courses"] + (student["in_progress_courses"] if include_in_progress else [])
+def transcript_rows(student):
+    """all transcript rows. In-progress courses are treated as completed (assumed passed) for simplicity"""
+    return student["completed_courses"] + student["in_progress_courses"]
+
+def passed_courses(student):
+    """collect best grades for each course code"""
     best = {}
-    for record in filter(credit_earned, rows):
+    for record in filter(credit_earned, transcript_rows(student)):
         code = structure_code(record["code"])
         # if new course, add it. If the course was retaken, replace it if the new grade is better
         if code not in best or grade_rank(record["grade"]) > grade_rank(best[code]):
@@ -46,7 +49,7 @@ def passed_courses(student, include_in_progress=True):
 
 def year_standing(student):
     """Find student's year standing based on completed credits."""
-    credits = sum(record["credits"] for record in student["completed_courses"] if credit_earned(record))
+    credits = sum(record["credits"] for record in transcript_rows(student) if credit_earned(record))
 
     if credits < 4:
         return 1
@@ -238,22 +241,20 @@ def allocate(program, passed, catalogue, course_categories, student_rows):
 
 ### eligibility report - what courses can the student take next term? ###
 
-def find_eligible_courses(catalogue, completed, with_in_progress, year):
-    status = {"eligible": [], "conditional": [], "unverified": [], "ineligible": {}}
+def find_eligible_courses(catalogue, passed, year):
+    status = {"eligible": [], "unverified": [], "ineligible": {}}
     for code, course in catalogue.items():
-        if level(code) >= 5000 or code in with_in_progress:
+        if level(code) >= 5000 or code in passed:
             continue  # this is grad course, or already taken
         prereq = course["prerequisites"]
-        ok, reasons = prereq_met(prereq, with_in_progress, year)
-        precluded = codes_in(course["precludes"] or "") & with_in_progress.keys()
+        ok, reasons = prereq_met(prereq, passed, year)
+        precluded = codes_in(course["precludes"] or "") & passed.keys()
         if precluded:
             status["ineligible"][code] = [f"precluded by {', '.join(sorted(precluded))}"]
         elif not ok:
             status["ineligible"][code] = reasons
         elif isinstance(prereq, str):
             status["unverified"].append(code)
-        elif not prereq_met(prereq, completed, year)[0]:
-            status["conditional"].append(code)
         else:
             status["eligible"].append(code)
     return status
@@ -304,26 +305,22 @@ def courses_for_requirements(program, remaining, candidates, course_categories):
 ### build the eligibility report for CSP ###
 
 def build_eligibility_report(student, program, catalogue, next_catalogue, course_categories):
-    completed = passed_courses(student, include_in_progress=False)
-    # planning next term, so in-progress courses are assumed passed
-    with_in_progress = passed_courses(student)
+    passed = passed_courses(student)
     year = year_standing(student)
-    rows = student["completed_courses"] + student["in_progress_courses"]
 
-    remaining, allocation = allocate(program, with_in_progress, catalogue, course_categories, rows)
-    status = find_eligible_courses(catalogue, completed, with_in_progress, year)
-    candidates = status["eligible"] + status["conditional"] + status["unverified"]
+    remaining, allocation = allocate(program, passed, catalogue, course_categories, transcript_rows(student))
+    status = find_eligible_courses(catalogue, passed, year)
+    candidates = status["eligible"] + status["unverified"]
     requirements = courses_for_requirements(program, remaining, candidates, course_categories)
     needed = sorted({c for req in requirements for c in req["candidates"]})
 
     return {
         "program": program["name"],
         "year_standing": year,
-        "completed_courses": completed,
-        "in_progress_courses": {structure_code(r["code"]): r["grade"] for r in student["in_progress_courses"]},
+        "completed_courses": passed,  # includes in-progress courses
         "allocation": allocation,  # passed course -> requirement id it filled
         "remaining_requirements": requirements,
-        **status,  # eligible, conditional, unverified, ineligible
+        **status,  # eligible, unverified, ineligible
         "sections": {c: catalogue[c]["sections"] for c in needed},  # meeting times the CSP schedules
         # both terms, so courses only offered next term still count; the CSP only schedules from `catalogue`
         "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}),
