@@ -1,4 +1,5 @@
 from eligibility import get_eligibility_report, save_report
+from itertools import product
 
 # Checks whether two meetings conflict
 # Each meeting is a tuple, that looks like (day, start_time, end_time) --> ("Mon", 09:00, 10:30)
@@ -13,6 +14,26 @@ def overlaps(first, second):
         and first_start < second_end
         and second_start < first_end
     )
+
+# Given a course, generate all possible combinations of their sections, as well as their corresponding tutorials if available
+def section_bundles(course):
+    # If the course has unlinked components, we cannot generate bundles for it, so we don't return anything
+    if course.get("unlinked_components"):
+        return
+
+    # For each course section, find all possible combinations of linked components (e.g. one tutorial)
+    # So for COMP 1805 A, we would generate COMP 1805 A with A1 or with A2
+    for section in course["sections"]:
+        # Define a dictionary for storing components
+        by_type = {}
+        for component in section["tutorials"]:
+            # gets the type of the component, and if it doesn't exist, creates a new list for it
+            # Then adds the component to the list for that type
+            by_type.setdefault(component["type"], []).append(component)
+
+        # For each combination, generate a tuple of the section and components, and then yield it
+        for components in product(*by_type.values()):
+            yield (section, *components)
 
 def solve(report):
     """CSP section scheduling would go here
