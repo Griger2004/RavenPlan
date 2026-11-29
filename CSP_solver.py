@@ -35,6 +35,21 @@ def section_bundles(course):
         for components in product(*by_type.values()):
             yield (section, *components)
 
+# Create a block of meeting times for a given set of sections
+# For example, if we have a course with a lecture and a tutorial, we can generate a block of meeting times for both the lecture and tutorial
+# This allows the program to check for conflicts between courses by comparing their meeting times
+def meeting_times(sections):
+    meetings = []
+    for section in sections:
+        # If the section is async, then it will not have any conflicts with other sections, so we can skip it
+        if not section["meetings"] and section["delivery"] != "async":
+            return None
+        # For each meeting in the section, generate a tuple and add it to the list of meetings
+        for meeting in section["meetings"]:
+            for day in meeting["days"]:
+                meetings.append((day, meeting["start"], meeting["end"]))
+    return meetings
+
 def solve(report):
     """CSP section scheduling would go here
     needed: variables, domains, constraints, backtracking, heuristics."""
