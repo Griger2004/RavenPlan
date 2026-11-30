@@ -1,5 +1,13 @@
 from heapq import nlargest
 
+# Defined default weights for scoring different aspects of an ideal schedule. These weights can be adjusted based on the user's preference or requirements
+DEFAULT_WEIGHTS = {
+    "degree_credits": 10,
+    "preferred_days_off": 3,
+    "early_classes": -1,
+    "gap_minutes": -0.02,
+}
+
 # This function utilizes heuristic scoring to evaluate a given schedule based on a set of measurements and weights
 def score_schedule(measurements, weights=None):
     # Creates a copy of the default weights so that we are not modifying the original dictionary
@@ -9,9 +17,12 @@ def score_schedule(measurements, weights=None):
         scoring_weights.update(weights)
 
     points = {}
-    # For each weight, calculate the points contributed by that measurement and store it in the points dictionary
+    # For each measurement in the scoring_weights, calculate the score by multiplying the measurement value by its corresponding weight
     for name in scoring_weights:
-        points[name] = measurements.get(name, 0) * scoring_weights[name]
+        value = measurements.get(name)
+        if value is None:
+            continue
+        points[name] = value * scoring_weights[name]
 
     return sum(points.values()), points
 
