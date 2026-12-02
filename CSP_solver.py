@@ -1,5 +1,8 @@
-from eligibility import get_eligibility_report, save_report
+from eligibility import get_eligibility_report, save_report, level
 from itertools import product
+from math import ceil
+
+MAX_ELECTIVE_LEVEL = 2000
 
 # Checks whether two meetings conflict
 # Each meeting is a tuple, that looks like (day, start_time, end_time) --> ("Mon", 09:00, 10:30)
@@ -16,14 +19,11 @@ def overlaps(first, second):
     )
 
 # Given a course, generate all possible combinations of their sections, as well as their corresponding tutorials if available
-def section_bundles(course):
-    # If the course has unlinked components, we cannot generate bundles for it, so we don't return anything
-    if course.get("unlinked_components"):
-        return
-
+def section_bundles(course, report):
+    bundles = []
     # For each course section, find all possible combinations of linked components (e.g. one tutorial)
     # So for COMP 1805 A, we would generate COMP 1805 A with A1 or with A2
-    for section in course["sections"]:
+    for section in report["sections"][course]:
         # Define a dictionary for storing components
         by_type = {}
         for component in section["tutorials"]:
@@ -33,7 +33,18 @@ def section_bundles(course):
 
         # For each combination, generate a tuple of the section and components, and then yield it
         for components in product(*by_type.values()):
-            yield (section, *components)
+            bundle = (section, *components)
+            times = meeting_times(bundle)
+            if times is None:
+                continue
+            bundles.append({
+                "course": course["code"],
+                "section": section["section"],
+                "components": [component["section"] for component in components],
+                "blocks": times,
+            })
+    
+    return bundles
 
 # Create a block of meeting times for a given set of sections
 # For example, if we have a course with a lecture and a tutorial, we can generate a block of meeting times for both the lecture and tutorial
@@ -49,6 +60,34 @@ def meeting_times(sections):
             for day in meeting["days"]:
                 meetings.append((day, meeting["start"], meeting["end"]))
     return meetings
+
+### Building CSP
+
+def build_csp(report, courses, prefs=None):
+    """Retrun variables, domains, and remaining requirement credits."""
+    variables, domains, credits_left = [], {}, {}
+
+    for req in report["remaining_requirements"]:
+        values = []
+        for course in req["candidates"]:
+            if report["credits"].get(course, 0) > 0:
+                options = section_bundles(course, report["sections"][course])
+                for o in options:
+                    values.append(o)
+            
+        if not values:
+            continue
+        
+        credits_left[req["id"]] = req["redicts_remaining"]
+        n_slots = min(len({o["course"] for o in values}),
+                      ceil(req["credits_remaining"] / 0.5), courses)
+
+        for k in range(n_slots):
+            var = (req["id"], k)
+            variables.append(var)
+            domains[var] = values + [None]
+
+    return variables, domains, credits_left
 
 def solve(report):
     """CSP section scheduling would go here
