@@ -1,4 +1,11 @@
 {
   "elective_subjects": ["CLCV", "PHIL"],
-  "async": false
+  "async": false,
+  "core_courses": 3,
+  "elective_courses": 2,
+  "days_to_avoid": [],
+  "preferred_start": null,
+  "preferred_end": null,
+  "minimize_gaps": false,
+  "prefer_variety": false
 }
