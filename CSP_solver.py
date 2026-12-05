@@ -79,8 +79,8 @@ def preferred_elective(course, prefs):
 
     return True
 
-def build_csp(report, courses, prefs=None):
-    """Retrun variables, domains, and remaining requirement credits."""
+def build_csp(report, courses, prefs=None, *, category_limits=None):
+    """Return variables, domains, and remaining requirement credits."""
     variables, domains, credits_left = [], {}, {}
 
     # For each still needed requirement, generate a variable for each slot in the requirement
@@ -104,8 +104,9 @@ def build_csp(report, courses, prefs=None):
             continue
         
         credits_left[req["id"]] = req["credits_remaining"] # update new credits left for this requirement
-        # number of variables for this requirement = min of (number of unique courses offered, number of classes still needed to fill credits, max courses allowed)
-        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), courses)
+        # A requirement cannot use more slots than the term's category count.
+        limit = courses if category_limits is None else category_limits[req["elective"]]
+        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), courses, limit)
 
         for k in range(num_slots):
             var = (req["id"], k)
@@ -246,6 +247,12 @@ def solve(report, prefs=None, *, schedule_score=None):
 
     targets = {False: core, True: elective}
     requirements = {req["id"]: req for req in report["remaining_requirements"]}
+    breadth = [req for req in requirements.values()
+               if req.get("elective_category") == "breadth electives"]
+    breadth_ids = {req["id"] for req in breadth}
+    free_ids = {req["id"] for req in requirements.values()
+                if req.get("elective_category") == "free electives"}
+    breadth_credits = sum(req["credits_remaining"] for req in breadth)
     if "elective_subjects" in preferences:
         domain_preferences = {
             "elective_subjects": preferences["elective_subjects"],
@@ -255,7 +262,22 @@ def solve(report, prefs=None, *, schedule_score=None):
         raise ValueError("An async elective preference requires elective_subjects.")
     else:
         domain_preferences = None
-    variables, domains, _ = build_csp(report, core + elective, domain_preferences)
+    variables, domains, _ = build_csp(report, core + elective, domain_preferences,
+                                       category_limits=targets)
+
+    # If even the highest-credit breadth courses cannot complete breadth this
+    # term, no free-elective variable can be assigned a course.
+    breadth_courses = {
+        value["course"]
+        for var in variables if var[0] in breadth_ids
+        for value in domains[var] if value is not None
+    }
+    max_breadth_credits = sum(sorted(
+        (report["credits"][course] for course in breadth_courses), reverse=True
+    )[:elective])
+    if breadth and max_breadth_credits + 1e-9 < breadth_credits:
+        variables = [var for var in variables if var[0] not in free_ids]
+        domains = {var: domains[var] for var in variables}
 
     neighbors = _neighbors(variables, domains)
     schedules = []
@@ -274,6 +296,15 @@ def solve(report, prefs=None, *, schedule_score=None):
             stats["backtracks"] += 1
             return
         if not legal:
+            if breadth and any(var[0] in free_ids and value is not None
+                               for var, value in assignment.items()):
+                for req in breadth:
+                    filled = sum(report["credits"][value["course"]]
+                                 for var, value in assignment.items()
+                                 if var[0] == req["id"] and value is not None)
+                    if filled + 1e-9 < req["credits_remaining"]:
+                        stats["backtracks"] += 1
+                        return
             key = tuple(sorted(
                 (value["course"], value["section"], tuple(value["components"]))
                 for value in assignment.values() if value is not None

@@ -272,6 +272,10 @@ def courses_for_requirements(program, remaining, candidates):
             "text": req["text"],
             "credits_remaining": remaining[req["id"]],
             "elective": specificity(req) == 2,  # free/breadth elective pool
+            "elective_category": next(
+                (rule["category"].lower() for rule in req["options"] if "category" in rule),
+                None,
+            ),
             "candidates": sorted(matches)
         })
 
