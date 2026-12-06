@@ -79,6 +79,7 @@ def preferred_elective(course, prefs):
 
     return True
 
+"""Build the CSP for course scheduling"""
 def build_csp(report, courses, prefs=None, *, category_limits=None):
     """Return variables, domains, and remaining requirement credits."""
     variables, domains, credits_left = [], {}, {}
@@ -114,7 +115,7 @@ def build_csp(report, courses, prefs=None, *, category_limits=None):
             domains[var] = values + [None] # domains = list of all possible options for the variable (and None to signal not taking any course for this slot)
 
     return variables, domains, credits_left
-
+"""Filters for legal values in the CSP"""
 def legal_values(variable, domains, assignment, report, requirements, targets):
     """Return domain values consistent with the current partial assignment."""
     req_id, slot = variable
@@ -161,7 +162,7 @@ def legal_values(variable, domains, assignment, report, requirements, targets):
         result.append(value)
     return result
 
-
+"""Choose the next variable to assign"""
 def choose_variable(variables, legal, assignment, neighbors):
     """Choose the smallest legal domain, breaking ties by unassigned degree."""
     return min(
@@ -169,7 +170,7 @@ def choose_variable(variables, legal, assignment, neighbors):
         key=lambda var: (len(legal[var]), -sum(n not in assignment for n in neighbors[var])),
     )
 
-
+"""Stops assignments that cannot satisfy course requirements"""
 def can_still_fill(assignment, legal, requirements, targets):
     """Reject partial assignments that cannot reach the requested course counts."""
     for category in (False, True):
@@ -192,7 +193,7 @@ def can_still_fill(assignment, legal, requirements, targets):
             return False
     return True
 
-
+"""Identify neighbors for the CSP variables"""
 def _neighbors(variables, domains):
     """Find potential pairwise conflicts for the degree tie-breaker."""
     summaries = {}
@@ -230,7 +231,7 @@ def _neighbors(variables, domains):
                 neighbors[second].add(first)
     return neighbors
 
-
+"""Solve the CSP for course scheduling"""
 def solve(report, prefs=None, *, schedule_score=None):
     """Return (schedules, stats). Schedules map (requirement id, slot) to options.
 

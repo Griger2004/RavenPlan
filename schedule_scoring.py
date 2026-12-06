@@ -2,6 +2,7 @@ from datetime import time
 from heapq import nlargest
 from math import isfinite
 
+"""Gives each schedule a score based on various preferences"""
 DEFAULT_WEIGHTS = {
     "avoid_days": 1,
     "time_window": 1,
@@ -9,19 +10,19 @@ DEFAULT_WEIGHTS = {
     "elective_variety": 1,
 }
 
-
+"""Extracts all time blocks from a schedule"""
 def _blocks(schedule):
     return [block for option in schedule.values() if option is not None
             for block in option["blocks"]]
 
-
+"""Extracts the number of minutes from a time string"""
 def _minutes(value):
     parsed = time.fromisoformat(value)
     if parsed.tzinfo is not None or parsed.second or parsed.microsecond:
         raise ValueError("Times must be local hours and minutes, such as 09:00.")
     return parsed.hour * 60 + parsed.minute
 
-
+"""Score schedules based on days to avoid"""
 def avoid_days(schedule, preferences):
     """Fraction of meeting occurrences not on a day the student wants to avoid."""
     days = preferences.get("days_to_avoid")
@@ -35,7 +36,7 @@ def avoid_days(schedule, preferences):
     blocks = _blocks(schedule)
     return sum(day not in days for day, _, _ in blocks) / len(blocks) if blocks else 1.0
 
-
+"""Score schedules based on preferred time windows"""
 def time_window(schedule, preferences):
     """Fraction of meetings entirely within the preferred time window."""
     earliest = preferences.get("preferred_start")
@@ -57,6 +58,7 @@ def time_window(schedule, preferences):
     return matches / len(blocks)
 
 
+"""Score schedules based on gaps between classes"""
 def gaps(schedule, preferences):
     """Prefer shorter total gaps between classes on the same day."""
     enabled = preferences.get("minimize_gaps", False)
@@ -75,6 +77,7 @@ def gaps(schedule, preferences):
     return 1 / (1 + total_minutes / 60)
 
 
+"""Score schedules based on elective variety"""
 def elective_variety(schedule, preferences, requirements):
     """Score subject diversity among courses assigned to free/breadth slots."""
     enabled = preferences.get("prefer_variety", False)
@@ -92,7 +95,7 @@ def elective_variety(schedule, preferences, requirements):
     subjects = {course.split()[0] for course in courses}
     return (len(subjects) - 1) / (len(courses) - 1)
 
-
+"""Measure a schedule based on all applicable scoring functions"""
 def measure_schedule(schedule, preferences, requirements):
     """Return applicable 0–1 measurements for a solver schedule."""
     measurements = {
@@ -103,7 +106,7 @@ def measure_schedule(schedule, preferences, requirements):
     }
     return {name: value for name, value in measurements.items() if value is not None}
 
-# This function utilizes heuristic scoring to evaluate a given schedule based on a set of measurements and weights
+"""Score a schedule based on measurements and weights"""
 def score_schedule(measurements, weights=None):
     # Creates a copy of the default weights so that we are not modifying the original dictionary
     scoring_weights = DEFAULT_WEIGHTS.copy()
@@ -124,7 +127,7 @@ def score_schedule(measurements, weights=None):
     points = {name: measurements[name] * weight / total_weight for name, weight in active.items()}
     return sum(points.values()), points
 
-# Takes a list of schedule options, and ranks them based on their scores calculated by the score_schedule function
+"""Rank multiple schedules based on their scores"""
 def rank_schedules(options, *, top_n=3, weights=None):
     # Return up to n top_n options, the course with the highest score comes first. Each option is a (schedule, measurements) pair
     # If scores are equal, the input order is maintained
@@ -145,7 +148,7 @@ def rank_schedules(options, *, top_n=3, weights=None):
     # Using nlargest allows us to see a list of ranked options, rather than just the single highest scoring option
     return nlargest(top_n, scored_options(), key=lambda option: option["score"])
 
-
+"""Rank valid schedules and return the top results along with search stats"""
 def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
     """Find all valid schedules and return the highest-scoring unique schedules and stats."""
     from CSP_solver import solve
