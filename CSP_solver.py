@@ -1,8 +1,11 @@
 from eligibility import get_eligibility_report, save_report, level, load
 from itertools import product
 from math import ceil
+from time import perf_counter
 
 MAX_ELECTIVE_LEVEL = 2000
+MAX_TERM_CREDITS = 2.5
+MAX_TERM_COURSES = 5
 
 # Checks whether two meetings conflict
 # Each meeting is a tuple, that looks like (day, start_time, end_time) --> ("Mon", 09:00, 10:30)
@@ -76,8 +79,9 @@ def preferred_elective(course, prefs):
 
     return True
 
-def build_csp(report, courses, prefs=None):
-    """Retrun variables, domains, and remaining requirement credits."""
+"""Build the CSP for course scheduling"""
+def build_csp(report, courses, prefs=None, *, category_limits=None):
+    """Return variables, domains, and remaining requirement credits."""
     variables, domains, credits_left = [], {}, {}
 
     # For each still needed requirement, generate a variable for each slot in the requirement
@@ -101,8 +105,9 @@ def build_csp(report, courses, prefs=None):
             continue
         
         credits_left[req["id"]] = req["credits_remaining"] # update new credits left for this requirement
-        # number of variables for this requirement = min of (number of unique courses offered, number of classes still needed to fill credits, max courses allowed)
-        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), courses)
+        # A requirement cannot use more slots than the term's category count.
+        limit = courses if category_limits is None else category_limits[req["elective"]]
+        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), courses, limit)
 
         for k in range(num_slots):
             var = (req["id"], k)
@@ -110,11 +115,224 @@ def build_csp(report, courses, prefs=None):
             domains[var] = values + [None] # domains = list of all possible options for the variable (and None to signal not taking any course for this slot)
 
     return variables, domains, credits_left
+"""Filters for legal values in the CSP"""
+def legal_values(variable, domains, assignment, report, requirements, targets):
+    """Return domain values consistent with the current partial assignment."""
+    req_id, slot = variable
+    category = requirements[req_id]["elective"]
+    selected = [(var, value) for var, value in assignment.items() if value is not None]
+    category_count = sum(requirements[var[0]]["elective"] == category for var, _ in selected)
+    total_credits = sum(report["credits"][value["course"]] for _, value in selected)
+    requirement_credits = sum(
+        report["credits"][value["course"]]
+        for var, value in selected if var[0] == req_id
+    )
+    result = []
 
-def solve(report):
-    """CSP section scheduling would go here
-    needed: variables, domains, constraints, backtracking, heuristics."""
-    raise NotImplementedError
+    for value in domains[variable]:
+        # Identical slots have a canonical order, with empty slots last.
+        key = (value is None, "" if value is None else value["course"])
+        if any(
+            other_var[0] == req_id
+            and ((other_var[1] < slot and (other_value is None, "" if other_value is None else other_value["course"]) > key)
+                 or (other_var[1] > slot and (other_value is None, "" if other_value is None else other_value["course"]) < key))
+            for other_var, other_value in assignment.items()
+        ):
+            continue
+        if value is None:
+            result.append(value)
+            continue
+        if category_count >= targets[category]:
+            continue
+        course = value["course"]
+        credits = report["credits"][course]
+        if total_credits + credits > MAX_TERM_CREDITS + 1e-9:
+            continue
+        if requirement_credits + credits > requirements[req_id]["credits_remaining"] + 1e-9:
+            continue
+        blocks = value["blocks"]
+        if any(overlaps(a, b) for i, a in enumerate(blocks) for b in blocks[i + 1:]):
+            continue
+        if any(
+            other["course"] == course
+            or any(overlaps(a, b) for a in blocks for b in other["blocks"])
+            for _, other in selected
+        ):
+            continue
+        result.append(value)
+    return result
+
+"""Choose the next variable to assign"""
+def choose_variable(variables, legal, assignment, neighbors):
+    """Choose the smallest legal domain, breaking ties by unassigned degree."""
+    return min(
+        (var for var in variables if var not in assignment),
+        key=lambda var: (len(legal[var]), -sum(n not in assignment for n in neighbors[var])),
+    )
+
+"""Stops assignments that cannot satisfy course requirements"""
+def can_still_fill(assignment, legal, requirements, targets):
+    """Reject partial assignments that cannot reach the requested course counts."""
+    for category in (False, True):
+        chosen = sum(
+            value is not None and requirements[var[0]]["elective"] == category
+            for var, value in assignment.items()
+        )
+        needed = targets[category] - chosen
+        if needed < 0:
+            return False
+        remaining = [
+            values for var, values in legal.items()
+            if requirements[var[0]]["elective"] == category
+        ]
+        available_slots = sum(any(value is not None for value in values) for values in remaining)
+        available_courses = {
+            value["course"] for values in remaining for value in values if value is not None
+        }
+        if needed > available_slots or needed > len(available_courses):
+            return False
+    return True
+
+"""Identify neighbors for the CSP variables"""
+def _neighbors(variables, domains):
+    """Find potential pairwise conflicts for the degree tie-breaker."""
+    summaries = {}
+    for var in variables:
+        req_id = var[0]
+        if req_id not in summaries:
+            values = [value for value in domains[var] if value is not None]
+            courses = {value["course"] for value in values}
+            days = {}
+            for value in values:
+                for day, start, end in value["blocks"]:
+                    days.setdefault(day, set()).add((start, end))
+            summaries[req_id] = (courses, {day: sorted(times) for day, times in days.items()})
+
+    def may_overlap(first, second):
+        for day in first.keys() & second.keys():
+            left, right = first[day], second[day]
+            i = j = 0
+            while i < len(left) and j < len(right):
+                if left[i][0] < right[j][1] and right[j][0] < left[i][1]:
+                    return True
+                if left[i][1] <= right[j][1]:
+                    i += 1
+                else:
+                    j += 1
+        return False
+
+    neighbors = {var: set() for var in variables}
+    for i, first in enumerate(variables):
+        for second in variables[i + 1:]:
+            courses1, days1 = summaries[first[0]]
+            courses2, days2 = summaries[second[0]]
+            if first[0] == second[0] or courses1 & courses2 or may_overlap(days1, days2):
+                neighbors[first].add(second)
+                neighbors[second].add(first)
+    return neighbors
+
+"""Solve the CSP for course scheduling"""
+def solve(report, prefs=None, *, schedule_score=None):
+    """Return (schedules, stats). Schedules map (requirement id, slot) to options.
+
+    Preferences core_courses and elective_courses are exact term counts. A core
+    course here means any course outside a free/breadth elective requirement.
+    """
+    started = perf_counter()
+    preferences = prefs if prefs is not None else {}
+    core = preferences.get("core_courses", 3)
+    elective = preferences.get("elective_courses", 2)
+    if (type(core) is not int or type(elective) is not int
+            or core < 1 or elective < 0 or core + elective > MAX_TERM_COURSES):
+        raise ValueError("Choose at least one core course and at most five courses in total.")
+
+    targets = {False: core, True: elective}
+    requirements = {req["id"]: req for req in report["remaining_requirements"]}
+    breadth = [req for req in requirements.values()
+               if req.get("elective_category") == "breadth electives"]
+    breadth_ids = {req["id"] for req in breadth}
+    free_ids = {req["id"] for req in requirements.values()
+                if req.get("elective_category") == "free electives"}
+    breadth_credits = sum(req["credits_remaining"] for req in breadth)
+    if "elective_subjects" in preferences:
+        domain_preferences = {
+            "elective_subjects": preferences["elective_subjects"],
+            "async": preferences.get("async", False),
+        }
+    elif preferences.get("async", False):
+        raise ValueError("An async elective preference requires elective_subjects.")
+    else:
+        domain_preferences = None
+    variables, domains, _ = build_csp(report, core + elective, domain_preferences,
+                                       category_limits=targets)
+
+    # If even the highest-credit breadth courses cannot complete breadth this
+    # term, no free-elective variable can be assigned a course.
+    breadth_courses = {
+        value["course"]
+        for var in variables if var[0] in breadth_ids
+        for value in domains[var] if value is not None
+    }
+    max_breadth_credits = sum(sorted(
+        (report["credits"][course] for course in breadth_courses), reverse=True
+    )[:elective])
+    if breadth and max_breadth_credits + 1e-9 < breadth_credits:
+        variables = [var for var in variables if var[0] not in free_ids]
+        domains = {var: domains[var] for var in variables}
+
+    neighbors = _neighbors(variables, domains)
+    schedules = []
+    seen = {}
+    scores = {}
+    assignment = {}
+    stats = {"nodes": 0, "backtracks": 0, "runtime": 0.0}
+
+    def search():
+        stats["nodes"] += 1
+        legal = {
+            var: legal_values(var, domains, assignment, report, requirements, targets)
+            for var in variables if var not in assignment
+        }
+        if not can_still_fill(assignment, legal, requirements, targets):
+            stats["backtracks"] += 1
+            return
+        if not legal:
+            if breadth and any(var[0] in free_ids and value is not None
+                               for var, value in assignment.items()):
+                for req in breadth:
+                    filled = sum(report["credits"][value["course"]]
+                                 for var, value in assignment.items()
+                                 if var[0] == req["id"] and value is not None)
+                    if filled + 1e-9 < req["credits_remaining"]:
+                        stats["backtracks"] += 1
+                        return
+            key = tuple(sorted(
+                (value["course"], value["section"], tuple(value["components"]))
+                for value in assignment.values() if value is not None
+            ))
+            if key not in seen:
+                seen[key] = len(schedules)
+                schedules.append(assignment.copy())
+                if schedule_score is not None:
+                    scores[key] = schedule_score(assignment)
+            elif schedule_score is not None:
+                score = schedule_score(assignment)
+                if score > scores[key]:
+                    scores[key] = score
+                    schedules[seen[key]] = assignment.copy()
+            return
+        variable = choose_variable(variables, legal, assignment, neighbors)
+        if not legal[variable]:
+            stats["backtracks"] += 1
+            return
+        for value in legal[variable]:
+            assignment[variable] = value
+            search()
+            del assignment[variable]
+
+    search()
+    stats["runtime"] = perf_counter() - started
+    return schedules, stats
 
 
 def main():
