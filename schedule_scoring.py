@@ -167,8 +167,10 @@ def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
     def score(schedule):
         return score_schedule(measure(schedule), weights)[0]
 
-    schedules, stats = solve(report, preferences, schedule_score=score)
-    return rank_schedules(((schedule, measure(schedule)) for schedule in schedules),
+    schedules, scores, stats = solve(report, preferences, schedule_score=score)
+    # Reuse the search's scores; only the winners are measured again, for their points breakdown.
+    best = nlargest(top_n, range(len(schedules)), key=scores.__getitem__)
+    return rank_schedules(((schedules[i], measure(schedules[i])) for i in best),
                           top_n=top_n, weights=weights), stats
 
 

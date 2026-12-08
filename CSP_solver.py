@@ -1,6 +1,7 @@
 from eligibility import get_eligibility_report, save_report, level, load
 from itertools import product
 from math import ceil
+from argparse import ArgumentParser
 from time import perf_counter
 
 MAX_ELECTIVE_LEVEL = 2000
@@ -96,7 +97,7 @@ def build_csp(report, courses, prefs=None, *, category_limits=None):
             # generate all possible combinations of sections for the course + tutorials and labs
             options = section_bundles(course, report["sections"][course])
             for o in options:
-                # is elective that is scheduled and student prefers async, skip it
+                # is elective that is scheduled (blocks = has a time block) and student prefers async, skip it
                 if is_elective and prefs["async"] and o["blocks"]:
                     continue
                 values.append(o)
@@ -233,7 +234,8 @@ def _neighbors(variables, domains):
 
 """Solve the CSP for course scheduling"""
 def solve(report, prefs=None, *, schedule_score=None):
-    """Return (schedules, stats). Schedules map (requirement id, slot) to options.
+    """Return (schedules, scores, stats). Schedules map (requirement id, slot) to options.
+    scores[i] belongs to schedules[i]; it is empty without schedule_score.
 
     Preferences core_courses and elective_courses are exact term counts. A core
     course here means any course outside a free/breadth elective requirement.
@@ -283,7 +285,7 @@ def solve(report, prefs=None, *, schedule_score=None):
     neighbors = _neighbors(variables, domains)
     schedules = []
     seen = {}
-    scores = {}
+    scores = []
     assignment = {}
     stats = {"nodes": 0, "backtracks": 0, "runtime": 0.0}
 
@@ -310,16 +312,16 @@ def solve(report, prefs=None, *, schedule_score=None):
                 (value["course"], value["section"], tuple(value["components"]))
                 for value in assignment.values() if value is not None
             ))
-            if key not in seen:
+            if key not in seen: # first time seeing this schedule, save it to the list of schedules
                 seen[key] = len(schedules)
                 schedules.append(assignment.copy())
                 if schedule_score is not None:
-                    scores[key] = schedule_score(assignment)
-            elif schedule_score is not None:
+                    scores.append(schedule_score(assignment))
+            elif schedule_score is not None: # already seen this schedule - check if the new one is better
                 score = schedule_score(assignment)
-                if score > scores[key]:
-                    scores[key] = score
-                    schedules[seen[key]] = assignment.copy()
+                if score > scores[seen[key]]:
+                    scores[seen[key]] = score
+                    schedules[seen[key]] = assignment.copy() # reaplce the old schedule with the new one
             return
         variable = choose_variable(variables, legal, assignment, neighbors)
         if not legal[variable]:
@@ -332,11 +334,16 @@ def solve(report, prefs=None, *, schedule_score=None):
 
     search()
     stats["runtime"] = perf_counter() - started
-    return schedules, stats
+    return schedules, scores, stats
 
 
 def main():
-    report = get_eligibility_report()
+    parser = ArgumentParser(description="Show the eligibility report and CSP variables.")
+    parser.add_argument("--profile", default="student_profile.json", help="Profile JSON relative to data")
+    parser.add_argument("--prefs", default="prefs.json", help="Preferences JSON relative to data")
+    args = parser.parse_args()
+
+    report = get_eligibility_report(args.profile)
     print(f"Program: {report['program']} ")
     print(f"Year: {report['year_standing']}")
     print(f"{len(report['completed_courses'])} courses passed (inc in progress)")
@@ -346,7 +353,7 @@ def main():
     print(f"debugging report saved to {save_report(report)}")
 
     ######## testing build_csp ######
-    prefs = load("prefs.json")
+    prefs = load(args.prefs)
     variables, domains, credits_left = build_csp(report, 5, prefs)
 
     print(f"\n{len(variables)} variables: {variables}")
