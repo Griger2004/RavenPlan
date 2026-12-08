@@ -1,6 +1,10 @@
+import argparse
 from datetime import time
 from heapq import nlargest
 from math import isfinite
+
+from CSP_solver import solve
+from eligibility import get_eligibility_report, load
 
 """Gives each schedule a score based on various preferences"""
 DEFAULT_WEIGHTS = {
@@ -151,8 +155,6 @@ def rank_schedules(options, *, top_n=3, weights=None):
 """Rank valid schedules and return the top results along with search stats"""
 def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
     """Find all valid schedules and return the highest-scoring unique schedules and stats."""
-    from CSP_solver import solve
-
     if top_n < 0:
         raise ValueError("The value for top_n must be 0 or greater.")
     requirements = {req["id"]: req for req in report["remaining_requirements"]}
@@ -171,21 +173,12 @@ def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
 
 
 def main():
-    import argparse
-    from eligibility import build_eligibility_report, load, load_catalogue
-
     parser = argparse.ArgumentParser(description="Find and rank valid schedules.")
-    parser.add_argument("--program", required=True, help="Program JSON path relative to data")
-    parser.add_argument("--catalogue", required=True, help="Term catalogue JSON relative to data")
-    parser.add_argument("--next-catalogue", help="Next term catalogue JSON relative to data")
-    parser.add_argument("--student", default="student_profile.json", help="Profile JSON relative to data")
+    parser.add_argument("--profile", default="student_profile.json", help="Profile JSON relative to data")
     parser.add_argument("--prefs", default="prefs.json", help="Preferences JSON relative to data")
     args = parser.parse_args()
 
-    catalogue = load_catalogue(args.catalogue)
-    next_catalogue = load_catalogue(args.next_catalogue) if args.next_catalogue else catalogue
-    report = build_eligibility_report(load(args.student), load(args.program), catalogue, next_catalogue)
-    ranked, stats = rank_valid_schedules(report, load(args.prefs))
+    ranked, stats = rank_valid_schedules(get_eligibility_report(args.profile), load(args.prefs))
     print(f"Found {len(ranked)} top schedules. Search stats: {stats}")
     for index, result in enumerate(ranked, 1):
         print(f"\n{index}. Score: {result['score']:.3f}")

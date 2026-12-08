@@ -107,7 +107,7 @@ def build_csp(report, courses, prefs=None, *, category_limits=None):
         credits_left[req["id"]] = req["credits_remaining"] # update new credits left for this requirement
         # A requirement cannot use more slots than the term's category count.
         limit = courses if category_limits is None else category_limits[req["elective"]]
-        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), courses, limit)
+        num_slots = min(len({o["course"] for o in values}), ceil(req["credits_remaining"] / 0.5), limit)
 
         for k in range(num_slots):
             var = (req["id"], k)
@@ -345,7 +345,7 @@ def main():
         print(f"  req {r['id']}: {r['credits_remaining']} credits left, {len(r['candidates'])} candidate courses")
     print(f"debugging report saved to {save_report(report)}")
 
-    ######## testing build_csp (we'll remove this later) ######
+    ######## testing build_csp ######
     prefs = load("prefs.json")
     variables, domains, credits_left = build_csp(report, 5, prefs)
 
