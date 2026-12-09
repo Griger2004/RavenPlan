@@ -154,7 +154,7 @@ def course_counts_toward(rule, course_code):
         return structure_code(rule["course"]) == course_code
     if "subject" in rule:
         lvl, target = level(course_code), rule["level"]
-        return subject == rule["subject"] and (lvl >= target if rule["or_above"] else lvl == target)
+        return subject == rule["subject"] and (lvl == target if rule["or_above"] else lvl == target) # changed so "or_above" temporarily means "exactly this level" 
     if "category" in rule:
         if is_prohibited(course_code):
             return False
