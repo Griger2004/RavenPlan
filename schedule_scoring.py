@@ -3,7 +3,7 @@ from datetime import time
 from heapq import nlargest
 from math import isfinite
 
-from CSP_solver import solve
+from CSP_solver import choose_fixed_order, choose_variable, solve
 from eligibility import get_eligibility_report, load
 
 """Gives each schedule a score based on various preferences"""
@@ -161,7 +161,7 @@ def rank_schedules(options, *, top_n=3, weights=None):
     # Using nlargest allows us to see a list of ranked options, rather than just the single highest scoring option
     return nlargest(top_n, scored_options(), key=lambda option: option["score"])
 
-def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
+def rank_valid_schedules(report, preferences, *, top_n=10, weights=None, variable_selector=choose_variable):
     """Find all valid schedules and return the highest-scoring unique schedules and stats."""
     if top_n < 0:
         raise ValueError("The value for top_n must be 0 or greater.")
@@ -177,7 +177,7 @@ def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
     def score(schedule):
         return score_schedule(measure(schedule), weights)[0]
 
-    schedules, scores, stats = solve(report, preferences, schedule_score=score)
+    schedules, scores, stats = solve(report, preferences, schedule_score=score, variable_selector=variable_selector)
     # Reuse the search's scores; only the winners are measured again, for their points breakdown.
     best = nlargest(top_n, range(len(schedules)), key=scores.__getitem__)
     return rank_schedules(((schedules[i], measure(schedules[i])) for i in best),
@@ -188,9 +188,11 @@ def main():
     parser = argparse.ArgumentParser(description="Find and rank valid schedules.")
     parser.add_argument("--profile", default="student_profile.json", help="Profile JSON relative to data")
     parser.add_argument("--prefs", default="prefs.json", help="Preferences JSON relative to data")
+    parser.add_argument("--search", choices=("mrv", "fixed"), default="mrv")
     args = parser.parse_args()
 
-    ranked, stats = rank_valid_schedules(get_eligibility_report(args.profile), load(args.prefs))
+    selectors = {"mrv": choose_variable, "fixed": choose_fixed_order}
+    ranked, stats = rank_valid_schedules(get_eligibility_report(args.profile), load(args.prefs), variable_selector=selectors[args.search],)
     print(f"Found {len(ranked)} top schedules. Search stats: {stats}")
     for index, result in enumerate(ranked, 1):
         print(f"\n{index}. Score: {result['score']:.3f}")

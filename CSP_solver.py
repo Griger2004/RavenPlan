@@ -175,6 +175,11 @@ def choose_variable(variables, legal, assignment, neighbors):
         key=lambda var: (len(legal[var]), -sum(n not in assignment for n in neighbors[var])),
     )
 
+def choose_fixed_order(variables, _legal, assignment, _neighbors):
+    """Choose the first unassigned slot in the CSP's original order."""
+    return next(variable for variable in variables if variable not in assignment)
+
+
 """Stops assignments that cannot satisfy course requirements"""
 def can_still_fill(assignment, legal, requirements, targets):
     """Reject partial assignments that cannot reach the requested core and elective counts."""
@@ -248,7 +253,7 @@ def _neighbors(variables, domains):
     return neighbors
 
 """Solve the CSP for course scheduling"""
-def solve(report, prefs=None, *, schedule_score=None):
+def solve(report, prefs=None, *, schedule_score=None, variable_selector=choose_variable):
     """Return (schedules, scores, stats). 
     - Schedules map (requirement id, slot) to options.
     - Scores[i] belongs to schedules[i] (empty without schedule_score).
@@ -341,7 +346,7 @@ def solve(report, prefs=None, *, schedule_score=None):
                     schedules[seen[key]] = assignment.copy() # reaplce the old schedule with the new one
             return
         # choose the next variable to assign, based on MRV heuristic (minimum remaining values) and degree heuristic as a tie-breaker
-        variable = choose_variable(variables, legal, assignment, neighbors)
+        variable = variable_selector(variables, legal, assignment, neighbors)
         if not legal[variable]:
             stats["backtracks"] += 1
             return
@@ -352,6 +357,7 @@ def solve(report, prefs=None, *, schedule_score=None):
 
     search()
     stats["runtime"] = perf_counter() - started
+    stats["total_schedules"] = len(schedules)
     return schedules, scores, stats
 
 
