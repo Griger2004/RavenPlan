@@ -125,6 +125,13 @@ def legal_values(variable, domains, assignment, report, requirements, targets):
     selected = [(var, value) for var, value in assignment.items() if value is not None]
     category_count = sum(requirements[var[0]]["elective"] == category for var, _ in selected)
     total_credits = sum(report["credits"][value["course"]] for _, value in selected)
+    first_year_left = report.get("first_year_credits_remaining")
+    if first_year_left is not None:
+        first_year_left -= sum(
+            report["credits"][option["course"]] for _, option in selected
+            if level(option["course"]) < 2000
+        )
+
     # Count the number of credits already assigned to this requirement
     requirement_credits = sum(
         report["credits"][value["course"]]
@@ -150,6 +157,8 @@ def legal_values(variable, domains, assignment, report, requirements, targets):
         course = value["course"]
         credits = report["credits"][course]
         if total_credits + credits > MAX_TERM_CREDITS + 1e-9:
+            continue
+        if first_year_left is not None and level(course) < 2000 and credits > first_year_left + 1e-9:
             continue
         if requirement_credits + credits > requirements[req_id]["credits_remaining"] + 1e-9:
             continue

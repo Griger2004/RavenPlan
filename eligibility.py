@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 DATA = Path(__file__).parent / "data"
+MAX_FIRST_YEAR_CREDITS = 7.0
 CODE_FROM_TEXT = re.compile(r"\b([A-Z]{4}) ?(\d{4})\b")
 GRADES = ["F", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"]
 NOT_PASSED = {"F", "FND", "WDN", "ABS", "DEF", "NR", "UNS", "AUD"}
@@ -196,6 +197,31 @@ def specificity(req):
             return 2
     return 1
 
+# Reads the transcript and counts number of credits taken in courses that are below the 2000 level, returns the number of first year credits taken
+def first_year_credits_taken(student_rows):
+    credits_by_course = {}
+    for row in filter(credit_earned, student_rows):
+        code = structure_code(row["code"])
+        if level(code) < 2000 and not is_prohibited(code):
+            credits_by_course.setdefault(code, row["credits"])
+    return round(sum(credits_by_course.values()), 2)
+
+# Finds all required first year courses in the program requirements
+# Required so that they may be prioritized if the student has not yet taken them, and ensure it does not choose a first year course that is not required
+def required_first_year_courses(program):
+    required = set()
+    for requirement in program["requirements"]:
+        options = requirement["options"]
+        if not all("credits" in option for option in options):
+            continue
+        if round(sum(option["credits"] for option in options), 2) != requirement["credits"]:
+            continue
+        for option in options:
+            if "course" in option:
+                code = structure_code(option["course"])
+                if level(code) < 2000:
+                    required.add(code)
+    return required
 
 def allocate(program, passed, catalogue, student_rows):
     """Returns remaining credits per requirement and which requirement each course filled"""
@@ -203,15 +229,23 @@ def allocate(program, passed, catalogue, student_rows):
     for r in program["requirements"]:
         remaining[r["id"]] = r["credits"]
     used = {}
-    # ordering the most specific requiremnt first so a mandatory course isn't used up on a 4000-level or free elective slot
+
     requirements_ordered = sorted(program["requirements"], key=specificity)
-    for code in sorted(passed):
+    required_first_year = required_first_year_courses(program)
+    first_year_left = MAX_FIRST_YEAR_CREDITS
+    for code in sorted(passed, key=lambda course: (course not in required_first_year, course)):
+        credits = course_credits(code, catalogue, student_rows)
+        below_2000 = level(code) < 2000
+        if below_2000 and (is_prohibited(code) or credits > first_year_left + 1e-9):
+            continue
         for req in requirements_ordered:
             if remaining[req["id"]] > 0 and any(course_counts_toward(rule, code) for rule in req["options"]):
-                remaining[req["id"]] = round(remaining[req["id"]] - course_credits(code, catalogue, student_rows), 2)
+                remaining[req["id"]] = round(remaining[req["id"]] - credits, 2)
                 used[code] = req["id"]
+                if below_2000:
+                    first_year_left -= credits
                 break
-    # build new dict where for each requirement, if remaining credits is negative, set it to 0
+
     remaining_credits = {req_id: max(credits, 0) for req_id, credits in remaining.items()}
     return remaining_credits, used
 
@@ -287,9 +321,17 @@ def build_eligibility_report(student, program, catalogue, next_catalogue):
     passed = passed_courses(student)
     year = year_standing(student)
 
-    remaining, allocation = allocate(program, passed, catalogue, transcript_rows(student))
+    student_rows = transcript_rows(student)
+    remaining, allocation = allocate(program, passed, catalogue, student_rows)
+    first_year_taken = first_year_credits_taken(student_rows)
+    first_year_left = max(0.0, round(MAX_FIRST_YEAR_CREDITS - first_year_taken, 2))
     status = find_eligible_courses(catalogue, passed, year)
-    candidates = status["eligible"] + status["more_possible_electives"]
+    candidates = [
+        code for code in status["eligible"] + status["more_possible_electives"]
+        if level(code) >= 2000
+        or (first_year_left > 0 and not is_prohibited(code)
+            and catalogue[code]["credits"] <= first_year_left + 1e-9)
+    ]
     requirements = courses_for_requirements(program, remaining, candidates)
     needed = sorted({c for req in requirements for c in req["candidates"]})
 
@@ -300,14 +342,15 @@ def build_eligibility_report(student, program, catalogue, next_catalogue):
     return {
         "program": program["name"],
         "year_standing": year,
-        "completed_courses": passed,  # includes in-progress courses
-        "allocation": allocation,  # passed course -> requirement id it filled
+        "completed_courses": passed,                                    # includes in-progress courses
+        "allocation": allocation,                                       # passed course -> requirement id it filled
+        "first_year_credits_taken": first_year_taken,
+        "first_year_credits_remaining": first_year_left,
         "remaining_requirements": requirements,
-        **status,  # eligible, more_possible_electives
-        "sections": sections,  # meeting times the CSP schedules
-        "credits": {c: catalogue[c]["credits"] for c in needed},
-        # both terms, so courses only offered next term still count (still the CSP only schedules from `catalogue` which is the current term)
-        "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}), # course -> [courses that get unlocked by taking this course this semester AND next semester]
+        **status,                                                       # eligible, more_possible_electives
+        "sections": sections,                                           # meeting times the CSP schedules
+        "credits": {c: catalogue[c]["credits"] for c in needed},        # both terms, so courses that are only offered next term will still count (still the CSP only schedules from `catalogue` which is the current term)
+        "unlocks": reverse_prereq_map({**next_catalogue, **catalogue}), # course -> [courses that get unlocked by taking it this semester AND next semester, like 1.0 credit courses that unlock 0.5 credit courses next semester]
     }
 
 
