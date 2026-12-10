@@ -211,17 +211,19 @@ def benchmark_search(report, preferences):
         report, preferences, schedule_score=score,
     )
 
-    print(f"{'Metric':<20}{'Fixed order':>14}{'MRV + degree':>16}")
-    for label, key in (("Search nodes", "nodes"), ("Backtracks", "backtracks"),
-                       ("Valid timetables", "total_schedules")):
-        print(f"{label:<20}{fixed_stats[key]:>14,}{heuristic_stats[key]:>16,}")
-    print(f"{'Runtime (seconds)':<20}{fixed_stats['runtime']:>14.3f}{heuristic_stats['runtime']:>16.3f}")
-
     fixed_best = max(fixed_scores, default=None)
     heuristic_best = max(heuristic_scores, default=None)
-    fixed_label = f"{fixed_best:.3f}" if fixed_best is not None else "N/A"
-    heuristic_label = f"{heuristic_best:.3f}" if heuristic_best is not None else "N/A"
-    print(f"{'Best score':<20}{fixed_label:>14}{heuristic_label:>16}")
+    for name, stats, best_score in (
+        ("Fixed order", fixed_stats, fixed_best),
+        ("MRV + degree", heuristic_stats, heuristic_best),
+    ):
+        print()
+        print(name)
+        print("  Search nodes:", stats["nodes"])
+        print("  Backtracks:", stats["backtracks"])
+        print("  Valid timetables:", stats["total_schedules"])
+        print("  Runtime (seconds):", round(stats["runtime"], 3))
+        print("  Best score:", round(best_score, 3) if best_score is not None else "N/A")
 
     same_timetables = timetable_keys(fixed) == timetable_keys(heuristic)
     if fixed_best is None or heuristic_best is None:
