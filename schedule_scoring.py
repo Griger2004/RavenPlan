@@ -1,9 +1,9 @@
 import argparse
 from datetime import time
 from heapq import nlargest
-from math import isfinite
+from math import isclose, isfinite
 
-from CSP_solver import solve
+from CSP_solver import choose_fixed_order, choose_variable, solve
 from eligibility import get_eligibility_report, load
 
 """Gives each schedule a score based on various preferences"""
@@ -161,10 +161,7 @@ def rank_schedules(options, *, top_n=3, weights=None):
     # Using nlargest allows us to see a list of ranked options, rather than just the single highest scoring option
     return nlargest(top_n, scored_options(), key=lambda option: option["score"])
 
-def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
-    """Find all valid schedules and return the highest-scoring unique schedules and stats."""
-    if top_n < 0:
-        raise ValueError("The value for top_n must be 0 or greater.")
+def prepare_scoring(report, preferences, weights=None):
     if weights is None:
         weights = preferences.get("weights")
     requirements = {req["id"]: req for req in report["remaining_requirements"]}
@@ -177,20 +174,87 @@ def rank_valid_schedules(report, preferences, *, top_n=10, weights=None):
     def score(schedule):
         return score_schedule(measure(schedule), weights)[0]
 
-    schedules, scores, stats = solve(report, preferences, schedule_score=score)
+    return measure, score, weights
+
+
+def rank_valid_schedules(report, preferences, *, top_n=10, weights=None, variable_selector=choose_variable):
+    """Find all valid schedules and return the highest-scoring unique schedules and stats."""
+    if top_n < 0:
+        raise ValueError("The value for top_n must be 0 or greater.")
+    measure, score, weights = prepare_scoring(report, preferences, weights)
+    schedules, scores, stats = solve(report, preferences, schedule_score=score, variable_selector=variable_selector)
     # Reuse the search's scores; only the winners are measured again, for their points breakdown.
     best = nlargest(top_n, range(len(schedules)), key=scores.__getitem__)
     return rank_schedules(((schedules[i], measure(schedules[i])) for i in best),
                           top_n=top_n, weights=weights), stats
 
+# This function identifies unique timetables from a list of schedules
+# Creates a set of tuples, where each tuple represents a unique timetable based on course, section, and components
+def timetable_keys(schedules):
+    return {
+        tuple(sorted(
+            (option["course"], option["section"], tuple(option["components"]))
+            for option in schedule.values()
+            if option is not None
+        ))
+        for schedule in schedules
+    }
+
+# I decided to remove the benchmark file because it was redundant and not necessary for the main functionality of the code
+# This function compares the performance of the two different search methods by running both and printing their stats
+def benchmark_search(report, preferences):
+    _, score, _ = prepare_scoring(report, preferences)
+    fixed, fixed_scores, fixed_stats = solve(
+        report, preferences, schedule_score=score, variable_selector=choose_fixed_order,
+    )
+    heuristic, heuristic_scores, heuristic_stats = solve(
+        report, preferences, schedule_score=score,
+    )
+
+    fixed_best = max(fixed_scores, default=None)
+    heuristic_best = max(heuristic_scores, default=None)
+    for name, stats, best_score in (
+        ("Fixed order", fixed_stats, fixed_best),
+        ("MRV + degree", heuristic_stats, heuristic_best),
+    ):
+        print()
+        print(name)
+        print("  Search nodes:", stats["nodes"])
+        print("  Backtracks:", stats["backtracks"])
+        print("  Valid timetables:", stats["total_schedules"])
+        print("  Runtime (seconds):", round(stats["runtime"], 3))
+        print("  Best score:", round(best_score, 3) if best_score is not None else "N/A")
+
+    same_timetables = timetable_keys(fixed) == timetable_keys(heuristic)
+    if fixed_best is None or heuristic_best is None:
+        same_best_score = fixed_best is heuristic_best
+    else:
+        same_best_score = isclose(fixed_best, heuristic_best)
+    print(f"Same set of timetables: {'yes' if same_timetables else 'no'}")
+    if not same_timetables or not same_best_score:
+        raise SystemExit("Search results differ. Check before comparing performance.")
 
 def main():
     parser = argparse.ArgumentParser(description="Find and rank valid schedules.")
     parser.add_argument("--profile", default="student_profile.json", help="Profile JSON relative to data")
     parser.add_argument("--prefs", default="prefs.json", help="Preferences JSON relative to data")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--search", choices=("mrv", "fixed"), default="mrv", help="Choose a search strategy")
+    mode.add_argument("--benchmark", action="store_true", help="Compare fixed order and MRV")
     args = parser.parse_args()
 
-    ranked, stats = rank_valid_schedules(get_eligibility_report(args.profile), load(args.prefs))
+    report = get_eligibility_report(args.profile)
+    preferences = load(args.prefs)
+    print(
+        f"Below-2000-level credits on transcript: {report['first_year_credits_taken']:g}. "
+        f"Remaining toward degree: {report['first_year_credits_remaining']:g}."
+    )
+    if args.benchmark:
+        benchmark_search(report, preferences)
+        return
+
+    selectors = {"mrv": choose_variable, "fixed": choose_fixed_order}
+    ranked, stats = rank_valid_schedules(report, preferences, variable_selector=selectors[args.search],)
     print(f"Found {len(ranked)} top schedules. Search stats: {stats}")
     for index, result in enumerate(ranked, 1):
         print(f"\n{index}. Score: {result['score']:.3f}")

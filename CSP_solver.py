@@ -125,6 +125,13 @@ def legal_values(variable, domains, assignment, report, requirements, targets):
     selected = [(var, value) for var, value in assignment.items() if value is not None]
     category_count = sum(requirements[var[0]]["elective"] == category for var, _ in selected)
     total_credits = sum(report["credits"][value["course"]] for _, value in selected)
+    first_year_left = report.get("first_year_credits_remaining")
+    if first_year_left is not None:
+        first_year_left -= sum(
+            report["credits"][option["course"]] for _, option in selected
+            if level(option["course"]) < 2000
+        )
+
     # Count the number of credits already assigned to this requirement
     requirement_credits = sum(
         report["credits"][value["course"]]
@@ -151,6 +158,8 @@ def legal_values(variable, domains, assignment, report, requirements, targets):
         credits = report["credits"][course]
         if total_credits + credits > MAX_TERM_CREDITS + 1e-9:
             continue
+        if first_year_left is not None and level(course) < 2000 and credits > first_year_left + 1e-9:
+            continue
         if requirement_credits + credits > requirements[req_id]["credits_remaining"] + 1e-9:
             continue
         blocks = value["blocks"]
@@ -174,6 +183,11 @@ def choose_variable(variables, legal, assignment, neighbors):
         (var for var in variables if var not in assignment),
         key=lambda var: (len(legal[var]), -sum(n not in assignment for n in neighbors[var])),
     )
+
+def choose_fixed_order(variables, _legal, assignment, _neighbors):
+    """Choose the first unassigned slot in the CSP's original order."""
+    return next(variable for variable in variables if variable not in assignment)
+
 
 """Stops assignments that cannot satisfy course requirements"""
 def can_still_fill(assignment, legal, requirements, targets):
@@ -248,7 +262,7 @@ def _neighbors(variables, domains):
     return neighbors
 
 """Solve the CSP for course scheduling"""
-def solve(report, prefs=None, *, schedule_score=None):
+def solve(report, prefs=None, *, schedule_score=None, variable_selector=choose_variable):
     """Return (schedules, scores, stats). 
     - Schedules map (requirement id, slot) to options.
     - Scores[i] belongs to schedules[i] (empty without schedule_score).
@@ -341,7 +355,7 @@ def solve(report, prefs=None, *, schedule_score=None):
                     schedules[seen[key]] = assignment.copy() # reaplce the old schedule with the new one
             return
         # choose the next variable to assign, based on MRV heuristic (minimum remaining values) and degree heuristic as a tie-breaker
-        variable = choose_variable(variables, legal, assignment, neighbors)
+        variable = variable_selector(variables, legal, assignment, neighbors)
         if not legal[variable]:
             stats["backtracks"] += 1
             return
@@ -352,6 +366,7 @@ def solve(report, prefs=None, *, schedule_score=None):
 
     search()
     stats["runtime"] = perf_counter() - started
+    stats["total_schedules"] = len(schedules)
     return schedules, scores, stats
 
 
