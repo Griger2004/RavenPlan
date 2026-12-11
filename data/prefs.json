@@ -7,5 +7,11 @@
   "preferred_start": "09:00",
   "preferred_end": "17:00",
   "minimize_gaps": true,
-  "prefer_variety": false
+  "prefer_variety": true,
+  "weights": {
+    "avoid_days": 1,
+    "time_window": 1,
+    "gaps": 1,
+    "elective_variety": 1
+  }
 }
